@@ -1,4 +1,5 @@
-#!/bin/sh
+#!/bin/bash
 # Keep the Qt search popup's X11 class, title and window type under XWayland.
 export QT_QPA_PLATFORM=xcb
-exec /usr/bin/wechat-real "$@"
+# Qt derives WM_CLASS from argv[0], so keep the original invocation name.
+exec -a /usr/bin/wechat /usr/bin/wechat-real "$@"

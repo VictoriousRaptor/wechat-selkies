@@ -1,7 +1,9 @@
 import hashlib
 import importlib.util
 from pathlib import Path
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -43,6 +45,19 @@ class WaylandConfigTests(unittest.TestCase):
                     b'</applications></openbox_config>')
         self.assertEqual(CONFIG.insert_search_rule(original, RULE), original)
 
+    def test_rule_in_first_applications_block_takes_precedence(self):
+        wildcard = b'<application class="*"><maximized>yes</maximized></application>'
+        stale_rule = b'<application class="wechat" type="utility"><focus>no</focus></application>'
+        for sections in (wildcard + b'</applications><applications>' + stale_rule, wildcard + stale_rule):
+            with self.subTest(sections=sections):
+                original = b'<labwc_config><applications>' + sections + b'</applications></labwc_config>'
+                updated = CONFIG.insert_search_rule(original, RULE)
+                first_rule = ET.fromstring(updated).find('./applications/application')
+                self.assertEqual(first_rule.attrib, {"class": "wechat", "type": "utility", "title": "wechat"})
+                self.assertEqual(first_rule.findtext("focus"), "no")
+                self.assertIn(stale_rule, updated)
+                self.assertEqual(CONFIG.insert_search_rule(updated, RULE), updated)
+
     def test_only_stock_legacy_autostart_is_replaced(self):
         script = b'#!/bin/bash\nnohup /usr/bin/wechat --ozone-platform=wayland &\n'
         known = {hashlib.sha256(script).hexdigest()}
@@ -56,21 +71,22 @@ class WaylandConfigTests(unittest.TestCase):
             CONFIG.migrate_autostart(installed, defaults)
             self.assertEqual(installed.read_bytes(), defaults.read_bytes())
 
-    def test_wechat_and_renderer_wrappers_preserve_arguments(self):
+    def test_wechat_wrapper_preserves_argv_zero_for_window_identity(self):
+        source = (ROOT / 'usr/bin/wechat').read_text().replace('/usr/bin/wechat-real', shlex.quote(sys.executable))
+        probe = 'import os, sys; print(os.environ["QT_QPA_PLATFORM"], sys.orig_argv[0], sys.argv[1], sep="\\n")'
+        actual = subprocess.check_output(
+            ["bash", "-c", source, "bash", "-c", probe, "two words"], env={}, text=True,
+        )
+        self.assertEqual(actual.splitlines(), ["xcb", "/usr/bin/wechat", "two words"])
+
+    def test_renderer_wrapper_passes_browser_and_backend_flags(self):
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / "real"
-            executable.write_text('#!/bin/sh\nprintf "%s\\n" "${QT_QPA_PLATFORM:-}" "$@"\n')
+            executable.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
             executable.chmod(0o755)
-            commands = (
-                ("usr/bin/wechat", "/usr/bin/wechat-real", ["xcb", "two words"]),
-                ("opt/wechat/RadiumWMPF/runtime/WeChatAppEx",
-                 "/opt/wechat/RadiumWMPF/runtime/WeChatAppEx.bin",
-                 ["", "--no-sandbox", "two words", "--ozone-platform=x11"]),
+            browser = "opt/wechat/RadiumWMPF/runtime/WeChatAppEx"
+            source = (ROOT / browser).read_text().replace(f"/{browser}.bin", str(executable))
+            actual = subprocess.check_output(
+                ["sh", "-c", source, "sh", "two words"], env={}, text=True,
             )
-            for script, binary, expected in commands:
-                with self.subTest(script=script):
-                    source = (ROOT / script).read_text().replace(binary, str(executable))
-                    actual = subprocess.check_output(
-                        ["sh", "-c", source, "sh", "two words"], env={}, text=True,
-                    )
-                    self.assertEqual(actual.splitlines(), expected)
+            self.assertEqual(actual.splitlines(), ["--no-sandbox", "two words", "--ozone-platform=x11"])

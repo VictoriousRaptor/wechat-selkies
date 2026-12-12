@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+from fnmatch import fnmatchcase
 import hashlib
 import os
 from pathlib import Path
@@ -43,12 +44,18 @@ def insert_search_rule(config, rule):
     root = ET.fromstring(config)
     namespace = root.tag.rpartition("}")[0]
     prefix = f"{namespace}}}" if namespace else ""
-    for element in root.findall(f"{prefix}applications/{prefix}application"):
+    # Selkies reads the first applications block and uses its first matching rule.
+    for element in root.findall(f"{prefix}applications[1]/{prefix}application"):
         attrs = {key: value.casefold() for key, value in element.attrib.items()}
-        if (attrs.get("type") == "utility" and attrs.get("title", "wechat") == "wechat"
-                and "wechat" in (attrs.get("class"), attrs.get("name"))
-                and element.find(f"{prefix}focus") is not None):
+        if attrs.get("type", "utility") != "utility" or not all(
+            fnmatchcase("wechat", attrs.get(key, "*")) for key in ("class", "name", "title")
+        ):
+            continue
+        popup_policy = (attrs.get("type") == "utility"
+                        and "wechat" in (attrs.get("class"), attrs.get("name")))
+        if popup_policy and element.find(f"{prefix}focus") is not None:
             return config
+        break
 
     # Locate the first applications section without serializing the user's XML.
     parser = expat.ParserCreate()
