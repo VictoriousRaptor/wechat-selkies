@@ -24,6 +24,12 @@ if ls "$HOME/Desktop/"*.desktop >/dev/null 2>&1; then
         # skip entries without a name or exec command
         [ -z "$name" ] || [ -z "$exec_cmd" ] && continue
 
+        # Older images copied this launcher into the persistent desktop directory.
+        if [[ ${desktop_file##*/} == chromium.desktop &&
+            $exec_cmd == '/usr/bin/chromium %U' && ! -x /usr/bin/chromium ]]; then
+            continue
+        fi
+
         # strip %U, %u, %F, %f field codes
         exec_cmd=$(echo "$exec_cmd" | sed 's/ %[fFuU]//g')
 

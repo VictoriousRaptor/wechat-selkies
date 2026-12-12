@@ -2,14 +2,12 @@
 
 # The entrypoint generates the initial menu before the window manager reads it.
 mkdir -p "$HOME/Desktop"
-for app in wechat chromium qq; do
+for app in wechat qq; do
     shortcut="/usr/share/applications/$app.desktop"
     if [[ -f $shortcut && ! -e $HOME/Desktop/$app.desktop ]]; then
         cp -n "$shortcut" "$HOME/Desktop/"
     fi
 done
-gio mime x-scheme-handler/http chromium.desktop
-gio mime x-scheme-handler/https chromium.desktop
 
 if command -v inotifywait >/dev/null 2>&1; then
     inotifywait -mq -e close_write,create,delete,moved_from,moved_to \

@@ -158,6 +158,8 @@ docker run -it --env-file .env -p 3001:3001 -v ./config:/config nickrunning/wech
 - **桌面限制**。如果启用了 LinuxServer 的 `HARDEN_DESKTOP`、`HARDEN_OPENBOX`、`DISABLE_SUDO` 等开关，新容器会提示并退出。先确认新版部署满足原有访问限制，再从 Compose 中移除相应开关。
 - **自定义脚本**。如果用宿主机目录覆盖了容器的 `/scripts`，请把新版脚本同步到该目录。
 
+从 Debian Wayland 镜像升级时，Ubuntu 版省去了独立 Chromium 浏览器。已有 Chromium 配置和桌面快捷方式文件保留，右键菜单会跳过旧镜像生成的 Chromium 快捷方式。微信内嵌浏览器仍随微信提供。
+
 ### AI Agent 通过 API 操作微信
 
 先在浏览器桌面登录微信。你的 AI Agent 可以通过 API 打开指定会话、读取界面上可见的消息，或按你的指示发送消息。API 默认开启，地址是桌面网址后加 `/api/pelorus/`，使用同一组 Web 用户名和密码（HTTP Basic 认证），无需在容器中配置模型密钥。
@@ -302,10 +304,10 @@ docker compose logs -f wechat-selkies
 
 ## 技术架构
 
-- **基础镜像**：`ghcr.io/selkies-project/selkies/base:main-debiantrixie`
+- **基础镜像**：`ghcr.io/selkies-project/selkies/base:main-ubuntu26.04`
 - **微信客户端**：官方微信 Linux 版本
 - **Web 技术**：Selkies WebRTC
-- **桌面与 API**：Selkies 内置 Wayland 合成器承载桌面。Chromium 使用原生 Wayland，微信和 QQ 使用 XWayland。窗口管理器读取 Openbox 格式的菜单和规则，Pelorus 提供桌面操作 API。[上游接口](https://github.com/selkies-project/selkies/blob/f956c26/crates/selkies/src/pelorus.rs)
+- **桌面与 API**：Selkies 内置 Wayland 合成器承载桌面，微信和 QQ 使用 XWayland。窗口管理器读取 Openbox 格式的菜单和规则，Pelorus 提供桌面操作 API。[上游接口](https://github.com/selkies-project/selkies/blob/f956c26/crates/selkies/src/pelorus.rs)
 - **容器化**：Docker + Docker Compose
 
 ## 贡献指南

@@ -1,6 +1,6 @@
 # WeChat Selkies 维护指南
 
-本分支基于 Selkies 官方 `main-debiantrixie` 镜像，支持 AMD64 和 ARM64。桌面默认使用 Selkies 内置的 Wayland 合成器。微信走 XWayland 以保留搜索弹窗的 X11 窗口类型。外部 Agent 通过 `/api/pelorus/` 调用内置 Pelorus，沿用 Web 登录凭据。`/pelorus/` 是浏览器中的 Agent 界面。
+本分支与上游 `master` 使用同一个 Selkies 官方 `main-ubuntu26.04` 镜像，支持 AMD64 和 ARM64。桌面默认使用 Selkies 内置的 Wayland 合成器。微信走 XWayland 以保留搜索弹窗的 X11 窗口类型。外部 Agent 通过 `/api/pelorus/` 调用内置 Pelorus，沿用 Web 登录凭据。`/pelorus/` 是浏览器中的 Agent 界面。
 
 ## 代码入口
 

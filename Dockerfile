@@ -1,5 +1,5 @@
 # WeChat for Linux using Selkies baseimage
-FROM ghcr.io/selkies-project/selkies/base:main-debiantrixie
+FROM ghcr.io/selkies-project/selkies/base:main-ubuntu26.04
 
 USER 0
 SHELL ["/bin/sh", "-c"]
@@ -22,9 +22,8 @@ ARG INSTALL_PCMANFM=true
 RUN echo "🏗️ Building WeChat-Selkies on $BUILDPLATFORM, targeting $TARGETPLATFORM"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        chromium chromium-l10n fonts-noto-cjk python3-gi gir1.2-atspi-2.0 at-spi2-core \
-        inotify-tools libglib2.0-bin locales xdotool xterm libatk1.0-0t64 libatk-bridge2.0-0t64 && \
-    dpkg-divert --local --rename --add --divert /usr/bin/chromium-real /usr/bin/chromium && \
+        fonts-noto-cjk python3-gi gir1.2-atspi-2.0 at-spi2-core inotify-tools xterm locales \
+        libatk1.0-0t64 libatk-bridge2.0-0t64 && \
     localedef -i zh_CN -f UTF-8 zh_CN.UTF-8 && \
     if [ "$INSTALL_PCMANFM" = "true" ]; then apt-get install -y --no-install-recommends pcmanfm; fi
 
@@ -129,7 +128,7 @@ COPY root/defaults/autostart /etc/xdg/openbox/autostart
 COPY root/defaults/autostart /etc/xdg/labwc/autostart
 COPY root/etc/xdg/openbox/rc.xml /etc/xdg/labwc/rc.xml
 RUN chmod +x /wechat-container-start /scripts/*.sh /scripts/wechat/*.sh /scripts/qq/*.sh \
-        /usr/bin/chromium /usr/bin/wechat /opt/wechat/RadiumWMPF/runtime/WeChatAppEx
+        /usr/bin/wechat /opt/wechat/RadiumWMPF/runtime/WeChatAppEx
 VOLUME /config
 WORKDIR /config
 EXPOSE 3000 3001
