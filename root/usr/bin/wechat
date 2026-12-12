@@ -1,0 +1,4 @@
+#!/bin/sh
+# Keep the Qt search popup's X11 class, title and window type under XWayland.
+export QT_QPA_PLATFORM=xcb
+exec /usr/bin/wechat-real "$@"

@@ -1,0 +1,4 @@
+/Dockerfile text eol=lf
+/root/** text=auto eol=lf
+/.github/scripts/*.sh text eol=lf
+/.github/tests/*.sh text eol=lf

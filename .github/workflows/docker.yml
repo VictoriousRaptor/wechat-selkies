@@ -7,8 +7,17 @@ on:
       - master
     paths:
       - 'versions/upstream.env'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'root/**'
+      - '.github/tests/test-volume-migration.sh'
+      - '.github/workflows/docker.yml'
     tags:
       - 'v*'
+
+concurrency:
+  group: docker-publish
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
@@ -27,12 +36,41 @@ jobs:
 
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v4
+      uses: actions/checkout@v6
+
+    - name: Select publish channel
+      id: channel
+      shell: bash
+      run: |
+        number='(0|[1-9][0-9]*)'
+        version="v${number}\.${number}\.${number}"
+        identifier='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+        prerelease="${identifier}(\.${identifier})*"
+
+        channel=build
+        if [[ "$GITHUB_REF" == refs/heads/master ]]; then
+          channel=edge
+        elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/wayland* ]]; then
+          channel=wayland
+        elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/* ]]; then
+          if [[ "$GITHUB_REF_NAME" =~ ^${version}$ ]]; then
+            channel=stable
+          elif [[ "$GITHUB_REF_NAME" =~ ^${version}-${prerelease}$ ]]; then
+            channel=prerelease
+          fi
+        fi
+        echo "name=$channel" >> "$GITHUB_OUTPUT"
+
+    - name: Set up ARM64 emulation
+      uses: docker/setup-qemu-action@v3
+      with:
+        platforms: arm64
 
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v3
 
     - name: Login to GitHub Container Registry
+      if: steps.channel.outputs.name != 'build'
       uses: docker/login-action@v3
       with:
         registry: ${{ env.REGISTRY }}
@@ -40,7 +78,7 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Login to Docker Hub
-      if: vars.ENABLE_DOCKERHUB == 'true'
+      if: steps.channel.outputs.name != 'build' && vars.ENABLE_DOCKERHUB == 'true'
       uses: docker/login-action@v3
       with:
         registry: ${{ env.DOCKERHUB_REGISTRY }}
@@ -57,29 +95,50 @@ jobs:
         flavor: |
           latest=false
         tags: |
-          type=semver,pattern={{version}}
-          type=semver,pattern={{major}}.{{minor}}
-          type=semver,pattern={{major}}
-          type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', 'master') || startsWith(github.ref, 'refs/tags/') }}
-          type=raw,value=wayland,enable=${{ github.event_name == 'workflow_dispatch' && contains(github.ref, 'wayland') }}
+          type=semver,pattern={{version}},enable=${{ steps.channel.outputs.name == 'stable' || steps.channel.outputs.name == 'prerelease' }}
+          type=raw,value=edge,enable=${{ steps.channel.outputs.name == 'edge' }}
+          type=raw,value=wayland,enable=${{ steps.channel.outputs.name == 'wayland' }}
+          type=raw,value=ci-smoke,enable=${{ steps.channel.outputs.name == 'build' }}
 
-    - name: Build and push Docker image
+    - name: Load upstream version state
+      run: |
+        if [ -f versions/upstream.env ]; then
+          grep -v '^#' versions/upstream.env | grep -v '^\s*$' | sed 's/"//g' >> "$GITHUB_ENV"
+        fi
+
+    - name: Resolve Selkies base image for both builds
+      id: base
+      shell: bash
+      run: |
+        image=$(awk '$1 == "FROM" { print $2; exit }' Dockerfile)
+        digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -er '.digest')
+        echo "context=$image=docker-image://$image@$digest" >> "$GITHUB_OUTPUT"
+
+    - name: Build full Docker image
       id: build-image
       uses: docker/build-push-action@v5
       with:
         context: .
-        platforms: linux/amd64
-        push: true
+        build-contexts: ${{ steps.base.outputs.context }}
+        platforms: ${{ steps.channel.outputs.name == 'build' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+        push: ${{ steps.channel.outputs.name != 'build' }}
+        load: ${{ steps.channel.outputs.name == 'build' }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
         build-args: |
-          INSTALL_QQ=true
+          WECHAT_AMD64_URL=${{ env.WECHAT_AMD64_URL }}
+          WECHAT_ARM64_URL=${{ env.WECHAT_ARM64_URL }}
+          WECHAT_AMD64_SHA256=${{ env.WECHAT_AMD64_SHA256 }}
+          WECHAT_ARM64_SHA256=${{ env.WECHAT_ARM64_SHA256 }}
+          QQ_AMD64_URL=${{ env.QQ_AMD64_URL }}
+          QQ_ARM64_URL=${{ env.QQ_ARM64_URL }}
+          QQ_AMD64_SHA256=${{ env.QQ_AMD64_SHA256 }}
+          QQ_ARM64_SHA256=${{ env.QQ_ARM64_SHA256 }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
 
     - name: Extract metadata for minimal image
       id: meta-minimal
-      if: "!(github.event_name == 'workflow_dispatch' && contains(github.ref, 'wayland'))"
       uses: docker/metadata-action@v5
       with:
         images: |
@@ -87,73 +146,134 @@ jobs:
           ${{ secrets.DOCKERHUB_USERNAME }}/${{ github.event.repository.name }},enable=${{ vars.ENABLE_DOCKERHUB == 'true' }}
         flavor: |
           latest=false
-          suffix=-minimal
         tags: |
-          type=semver,pattern={{version}}
-          type=semver,pattern={{major}}.{{minor}}
-          type=semver,pattern={{major}}
-          type=raw,value=minimal,enable=${{ github.ref == format('refs/heads/{0}', 'master') || startsWith(github.ref, 'refs/tags/') }}
+          type=semver,pattern={{version}},suffix=-minimal,enable=${{ steps.channel.outputs.name == 'stable' || steps.channel.outputs.name == 'prerelease' }}
+          type=raw,value=edge-minimal,enable=${{ steps.channel.outputs.name == 'edge' }}
+          type=raw,value=wayland-minimal,enable=${{ steps.channel.outputs.name == 'wayland' }}
+          type=raw,value=ci-smoke-minimal,enable=${{ steps.channel.outputs.name == 'build' }}
 
-    - name: Build and push minimal Docker image
+    - name: Build minimal Docker image
       id: build-minimal
-      if: "!(github.event_name == 'workflow_dispatch' && contains(github.ref, 'wayland'))"
       uses: docker/build-push-action@v5
       with:
         context: .
-        platforms: linux/amd64,linux/arm64
-        push: true
+        build-contexts: ${{ steps.base.outputs.context }}
+        platforms: ${{ steps.channel.outputs.name == 'build' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+        push: ${{ steps.channel.outputs.name != 'build' }}
+        load: ${{ steps.channel.outputs.name == 'build' }}
         tags: ${{ steps.meta-minimal.outputs.tags }}
         labels: ${{ steps.meta-minimal.outputs.labels }}
+        build-args: |
+          INSTALL_QQ=false
+          INSTALL_PCMANFM=false
+          WECHAT_AMD64_URL=${{ env.WECHAT_AMD64_URL }}
+          WECHAT_ARM64_URL=${{ env.WECHAT_ARM64_URL }}
+          WECHAT_AMD64_SHA256=${{ env.WECHAT_AMD64_SHA256 }}
+          WECHAT_ARM64_SHA256=${{ env.WECHAT_ARM64_SHA256 }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
 
+    - name: Validate Wayland startup and volume migration
+      if: steps.channel.outputs.name == 'stable' || steps.channel.outputs.name == 'wayland' || steps.channel.outputs.name == 'build'
+      shell: bash
+      env:
+        FULL_DIGEST: ${{ steps.build-image.outputs.digest }}
+        MINIMAL_DIGEST: ${{ steps.build-minimal.outputs.digest }}
+        CHANNEL: ${{ steps.channel.outputs.name }}
+      run: |
+        repository="$REGISTRY/${IMAGE_NAME,,}"
+        if [[ "$CHANNEL" == build ]]; then
+          images=("$repository:ci-smoke" "$repository:ci-smoke-minimal")
+        else
+          images=("$repository@$FULL_DIGEST" "$repository@$MINIMAL_DIGEST")
+          for image in "${images[@]}"; do docker pull --platform linux/amd64 "$image"; done
+        fi
+        for image in "${images[@]}"; do
+          bash .github/tests/test-volume-migration.sh "$image"
+        done
+
     - name: Generate artifact attestation
-      if: github.event_name != 'workflow_dispatch'
+      if: steps.channel.outputs.name != 'build' && github.event_name != 'workflow_dispatch'
       uses: actions/attest-build-provenance@v1
       with:
         subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
         subject-digest: ${{ steps.build-image.outputs.digest }}
         push-to-registry: true
 
-    - name: Output Docker image information
+    - name: Promote stable Docker tags
+      if: steps.channel.outputs.name == 'stable'
+      shell: bash
+      env:
+        FULL_DIGEST: ${{ steps.build-image.outputs.digest }}
+        MINIMAL_DIGEST: ${{ steps.build-minimal.outputs.digest }}
+        FULL_VERSION: ${{ steps.meta.outputs.version }}
+        ENABLE_DOCKERHUB: ${{ vars.ENABLE_DOCKERHUB }}
+        DOCKERHUB_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/${{ github.event.repository.name }}
       run: |
-        echo "## 🐳 Docker Images Published" >> $GITHUB_STEP_SUMMARY
-        echo "### GitHub Container Registry" >> $GITHUB_STEP_SUMMARY
-        echo "**Registry:** ${{ env.REGISTRY }}" >> $GITHUB_STEP_SUMMARY
-        echo "**Repository:** ${{ env.IMAGE_NAME }}" >> $GITHUB_STEP_SUMMARY
-        echo "**Full image digest:** \`${{ steps.build-image.outputs.digest }}\`" >> $GITHUB_STEP_SUMMARY
-        echo "**Minimal image digest:** \`${{ steps.build-minimal.outputs.digest }}\`" >> $GITHUB_STEP_SUMMARY
-        echo "**Tags (full):**" >> $GITHUB_STEP_SUMMARY
-        echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-        echo "${{ steps.meta.outputs.tags }}" >> $GITHUB_STEP_SUMMARY
-        echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-        echo "**Tags (minimal):**" >> $GITHUB_STEP_SUMMARY
-        echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-        echo "${{ steps.meta-minimal.outputs.tags }}" >> $GITHUB_STEP_SUMMARY
-        echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-        
-        if [ "${{ vars.ENABLE_DOCKERHUB }}" == "true" ]; then
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Docker Hub" >> $GITHUB_STEP_SUMMARY
-          echo "**Registry:** ${{ env.DOCKERHUB_REGISTRY }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Repository:** ${{ github.repository }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Digest:** \`${{ steps.build-image.outputs.digest }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "**Tags:**" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          echo "${{ steps.meta.outputs.tags }}" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-        else
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Docker Hub" >> $GITHUB_STEP_SUMMARY
-          echo "⚠️ **Skipped** - Docker Hub push disabled (set ENABLE_DOCKERHUB=true to enable)" >> $GITHUB_STEP_SUMMARY
+        repositories=("$REGISTRY/${IMAGE_NAME,,}")
+        if [[ "$ENABLE_DOCKERHUB" == true ]]; then
+          repositories+=("$DOCKERHUB_REGISTRY/${DOCKERHUB_IMAGE,,}")
         fi
+        major="${FULL_VERSION%%.*}"
+        minor="${FULL_VERSION%.*}"
+
+        # A single index source is copied as-is by imagetools.
+        for repository in "${repositories[@]}"; do
+          docker buildx imagetools create \
+            --tag "$repository:latest" --tag "$repository:$major" --tag "$repository:$minor" \
+            "$repository@$FULL_DIGEST"
+          docker buildx imagetools create \
+            --tag "$repository:minimal" --tag "$repository:$major-minimal" --tag "$repository:$minor-minimal" \
+            "$repository@$MINIMAL_DIGEST"
+        done
+
+    - name: Output Docker image information
+      if: steps.channel.outputs.name != 'build'
+      run: |
+        {
+          echo "## 🐳 Docker Images Published"
+          echo "### GitHub Container Registry"
+          echo "**Registry:** ${{ env.REGISTRY }}"
+          echo "**Repository:** ${{ env.IMAGE_NAME }}"
+          echo "**Full image digest:** \`${{ steps.build-image.outputs.digest }}\`"
+          echo "**Minimal image digest:** \`${{ steps.build-minimal.outputs.digest }}\`"
+          echo "**Tags (full):**"
+          echo "\`\`\`"
+          echo "${{ steps.meta.outputs.tags }}"
+          echo "\`\`\`"
+          echo "**Tags (minimal):**"
+          echo "\`\`\`"
+          echo "${{ steps.meta-minimal.outputs.tags }}"
+          echo "\`\`\`"
+
+          if [ "${{ steps.channel.outputs.name }}" == "stable" ]; then
+            echo "Stable aliases and major/minor version tags promoted after volume migration checks."
+          fi
+
+          if [ "${{ vars.ENABLE_DOCKERHUB }}" == "true" ]; then
+            echo ""
+            echo "### Docker Hub"
+            echo "**Registry:** ${{ env.DOCKERHUB_REGISTRY }}"
+            echo "**Repository:** ${{ github.repository }}"
+            echo "**Digest:** \`${{ steps.build-image.outputs.digest }}\`"
+            echo "**Tags:**"
+            echo "\`\`\`"
+            echo "${{ steps.meta.outputs.tags }}"
+            echo "\`\`\`"
+          else
+            echo ""
+            echo "### Docker Hub"
+            echo "⚠️ **Skipped** - Docker Hub push disabled (set ENABLE_DOCKERHUB=true to enable)"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Create GitHub Release
-      if: startsWith(github.ref, 'refs/tags/v')
+      if: steps.channel.outputs.name == 'stable' || steps.channel.outputs.name == 'prerelease'
       uses: softprops/action-gh-release@v2
       with:
         generate_release_notes: true
-        make_latest: true
+        prerelease: ${{ steps.channel.outputs.name == 'prerelease' }}
+        make_latest: ${{ steps.channel.outputs.name == 'stable' }}
         body: |
           ## 🐳 Docker Images
           
@@ -161,29 +281,29 @@ jobs:
           **GitHub Container Registry:**
           ```bash
           docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
-          docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
-          ```
-          
-          **Docker Hub** (if enabled):
-          ```bash
-          docker pull ${{ secrets.DOCKERHUB_USERNAME }}/${{ github.event.repository.name }}:${{ steps.meta.outputs.version }}
-          docker pull ${{ secrets.DOCKERHUB_USERNAME }}/${{ github.event.repository.name }}:latest
           ```
           
           ### Minimal (WeChat only)
           ```bash
-          docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:minimal
+          docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta-minimal.outputs.version }}
           ```
           
+          ${{ vars.ENABLE_DOCKERHUB == 'true' && format('Docker Hub also provides `{0}/{1}:{2}` and `{0}/{1}:{3}`.', secrets.DOCKERHUB_USERNAME, github.event.repository.name, steps.meta.outputs.version, steps.meta-minimal.outputs.version) || '' }}
+
+          Stable releases update the `latest` (full) and `minimal` aliases. The
+          `edge` (full) and `edge-minimal` aliases follow builds from `master`.
+
           ## 🚀 Quick Start
+          Create a `.env` file with a nonempty `PASSWORD`. The default username is `abc`.
+
           **Full:**
           ```bash
-          docker run -it -p 3001:3001 -v ./config:/config --device /dev/dri:/dev/dri ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          docker run -it --env-file .env -p 3001:3001 -v ./config:/config ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
           ```
           
           **Minimal:**
           ```bash
-          docker run -it -p 3001:3001 -v ./config:/config --device /dev/dri:/dev/dri ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:minimal
+          docker run -it --env-file .env -p 3001:3001 -v ./config:/config ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta-minimal.outputs.version }}
           ```
           
           Then visit: https://localhost:3001
