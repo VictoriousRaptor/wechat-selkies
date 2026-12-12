@@ -2,6 +2,7 @@
 # Run against a locally built image: bash .github/tests/test-volume-migration.sh IMAGE
 set -euo pipefail
 image=${1:?Pass the local image tag}
+tests=$(cd -- "$(dirname -- "$0")" && pwd)
 
 # The main WeChat window can open even when its search renderer cannot load.
 renderer_deps=$(docker run --rm --network none --user 1000:100 --env LC_ALL=C \
@@ -142,6 +143,7 @@ if docker exec "$container" pgrep -x Xvfb >/dev/null; then
     echo 'Selkies started the X11 display server instead of staying on Wayland' >&2
     exit 1
 fi
+docker exec -i --user 1000:100 "$container" python3 - < "$tests/wayland-search-focus.py"
 [[ $("${api[@]}" -o /dev/null -w '%{http_code}' "$desktop") == 401 ]]
 admin 'test "$(stat -c %u:%g:%a /config/.config/private-marker)" = 1000:100:600
        test "$(cat /config/.config/private-marker)" = old-profile'

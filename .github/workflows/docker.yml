@@ -11,6 +11,7 @@ on:
       - '.dockerignore'
       - 'root/**'
       - '.github/tests/test-volume-migration.sh'
+      - '.github/tests/wayland-search-focus.py'
       - '.github/workflows/docker.yml'
     tags:
       - 'v*'
